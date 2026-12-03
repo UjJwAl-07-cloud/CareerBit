@@ -2,9 +2,10 @@ import React from 'react'
 import maleVideo from "../assets/videos/male-ai.mp4"
 import femaleVideo from "../assets/videos/female-ai.mp4"
 import Timer from './Timer'
+import ProctorMonitor from './ProctorMonitor'
 // eslint-disable-next-line no-unused-vars
 import { motion } from "motion/react"
-import { FaMicrophone, FaMicrophoneSlash } from "react-icons/fa";
+import { FaExclamationTriangle, FaMicrophone, FaMicrophoneSlash } from "react-icons/fa";
 import { useState } from 'react'
 import { useRef } from 'react'
 import { useEffect } from 'react'
@@ -13,11 +14,13 @@ import { ServerUrl } from '../App'
 import { BsArrowRight } from 'react-icons/bs'
 
 function Step2Interview({ interviewData, onFinish }) {
-  const { interviewId, questions, userName } = interviewData;
+  const { interviewId, questions, userName, proctoringEnabled = true } = interviewData;
   const [isIntroPhase, setIsIntroPhase] = useState(true);
 
   const [isMicOn, setIsMicOn] = useState(true);
   const recognitionRef = useRef(null);
+  const proctorRef = useRef(null);
+  const [proctorAlert, setProctorAlert] = useState("");
   const [isAIPlaying, setIsAIPlaying] = useState(false);
 
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -28,6 +31,7 @@ function Step2Interview({ interviewData, onFinish }) {
   );
   const [selectedVoice, setSelectedVoice] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isFinishing, setIsFinishing] = useState(false);
   const [voiceGender, setVoiceGender] = useState("female");
   const [subtitle, setSubtitle] = useState("");
 
@@ -39,7 +43,7 @@ function Step2Interview({ interviewData, onFinish }) {
     if (recognitionRef.current && !isAIPlaying) {
       try {
         recognitionRef.current.start();
-      } catch (err) { 
+      } catch { 
         // Silently ignore "already started" error to prevent console spam
       }
     }
@@ -213,7 +217,6 @@ function Step2Interview({ interviewData, onFinish }) {
 
   useEffect(() => {
   if (!isIntroPhase && currentQuestion) {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setTimeLeft(currentQuestion.timeLimit || 60);
   }
 // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -298,11 +301,18 @@ function Step2Interview({ interviewData, onFinish }) {
   }
 
   const finishInterview = async () => {
+    if (isFinishing) return;
+    setIsFinishing(true);
     stopMic()
     setIsMicOn(false)
     try {
+      let proctoringData = { enabled: false, integrityScore: 100, recordingUrl: "", violations: [] };
+      if (proctoringEnabled && proctorRef.current?.finalizeProctoring) {
+        proctoringData = await proctorRef.current.finalizeProctoring(interviewId);
+      }
+
       const token = localStorage.getItem("token")
-      const result = await axios.post(ServerUrl+ "/api/interview/finish" , { interviewId} , {
+      const result = await axios.post(ServerUrl+ "/api/interview/finish" , { interviewId, proctoring: proctoringData } , {
         withCredentials: true,
         headers: { Authorization: `Bearer ${token}` }
       })
@@ -311,6 +321,7 @@ function Step2Interview({ interviewData, onFinish }) {
       onFinish(result.data)
     } catch (error) {
       console.log(error)
+      setIsFinishing(false);
     }
   }
 
@@ -320,7 +331,6 @@ function Step2Interview({ interviewData, onFinish }) {
     if (!currentQuestion) return;
 
     if (timeLeft === 0 && !isSubmitting && !feedback) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       submitAnswer()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -369,6 +379,16 @@ function Step2Interview({ interviewData, onFinish }) {
           )}
 
 
+          {/* Proctoring Monitor */}
+          {proctoringEnabled && (
+            <ProctorMonitor
+              ref={proctorRef}
+              currentIndex={currentIndex}
+              isActive={!isIntroPhase}
+              onAlertChange={setProctorAlert}
+            />
+          )}
+
           {/* timer Area */}
           <div className='w-full max-w-md bg-white border border-gray-200 rounded-2xl shadow-md p-6 space-y-5'>
             <div className='flex justify-between items-center'>
@@ -408,9 +428,17 @@ function Step2Interview({ interviewData, onFinish }) {
         {/* Text section */}
 
         <div className='flex-1 flex flex-col p-4 sm:p-6 md:p-8 relative'>
-          <h2 className='text-xl sm:text-2xl font-bold text-emerald-600 mb-6'>
-            AI Smart Interview
-          </h2>
+          <div className='flex flex-wrap items-center justify-between gap-3 mb-6'>
+            <h2 className='text-xl sm:text-2xl font-bold text-emerald-600'>
+              AI Smart Interview
+            </h2>
+            {proctoringEnabled && proctorAlert && (
+              <div className='flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-1.5 rounded-full text-xs font-semibold animate-pulse'>
+                <FaExclamationTriangle className='shrink-0' />
+                <span>{proctorAlert}</span>
+              </div>
+            )}
+          </div>
 
 
           {!isIntroPhase && (<div className='relative mb-6 bg-gray-50 p-4 sm:p-6 rounded-2xl border border-gray-200 shadow-sm'>
@@ -454,9 +482,9 @@ function Step2Interview({ interviewData, onFinish }) {
 
               <button
               onClick={handleNext}
-
-               className='w-full bg-gradient-to-r from-emerald-600 to-teal-500 text-white py-3 rounded-xl shadow-md hover:opacity-90 transition flex items-center justify-center gap-1'>
-                Next Question <BsArrowRight size={18}/>
+              disabled={isFinishing}
+               className='w-full bg-gradient-to-r from-emerald-600 to-teal-500 text-white py-3 rounded-xl shadow-md hover:opacity-90 transition flex items-center justify-center gap-1 disabled:opacity-60'>
+                {isFinishing ? "Finishing & Saving..." : currentIndex + 1 >= questions.length ? "Finish Interview" : <>Next Question <BsArrowRight size={18}/></>}
               </button>
 
             </motion.div>
