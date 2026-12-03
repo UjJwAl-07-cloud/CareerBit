@@ -1,5 +1,5 @@
 import React from 'react'
-import { FaArrowLeft } from 'react-icons/fa';
+import { FaArrowLeft, FaShieldAlt, FaVideo } from 'react-icons/fa';
 import { useNavigate } from 'react-router-dom';
 // eslint-disable-next-line no-unused-vars
 import { motion } from "motion/react"
@@ -27,7 +27,17 @@ function Step3Report({report}) {
       communication = 0,
       correctness = 0,
       questionWiseScore = [],
+      proctoring = null,
     } = report;
+
+    const proctorViolations = proctoring?.violations || [];
+    const proctorCounts = proctorViolations.reduce(
+      (acc, v) => {
+        if (v?.type) acc[v.type] = (acc[v.type] || 0) + 1;
+        return acc;
+      },
+      { FACE_MISSING: 0, LOOKING_AWAY: 0, MULTIPLE_FACES: 0, TAB_SWITCH: 0 }
+    );
 
     const questionScoreData = questionWiseScore.map((score,index) => ({
       name : `Q${index+1}`,
@@ -106,8 +116,30 @@ function Step3Report({report}) {
       doc.text(`Confidence: ${confidence}`, margin + 10, currentY + 10);
       doc.text(`Communication: ${communication}`, margin + 10, currentY + 18);
       doc.text(`Correctness: ${correctness}`, margin + 10, currentY + 26);
-    
-      currentY += 45;
+
+      currentY += 38;
+
+      if (proctoring?.enabled) {
+        doc.setFillColor(236, 253, 245);
+        doc.roundedRect(margin, currentY, contentWidth, 22, 4, 4, "F");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(11);
+        doc.text(
+          `Proctoring Integrity Score: ${proctoring.integrityScore ?? 100}%`,
+          margin + 10,
+          currentY + 9
+        );
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(9.5);
+        doc.text(
+          `Out of Frame: ${proctorCounts.FACE_MISSING}  |  Gaze Away: ${proctorCounts.LOOKING_AWAY}  |  Multiple Faces: ${proctorCounts.MULTIPLE_FACES}  |  Tab Switches: ${proctorCounts.TAB_SWITCH}`,
+          margin + 10,
+          currentY + 17
+        );
+        currentY += 30;
+      } else {
+        currentY += 7;
+      }
     
       // ================= ADVICE =================
       let advice = "";
@@ -269,6 +301,60 @@ function Step3Report({report}) {
               </div>
   
             </motion.div>
+
+            {proctoring?.enabled && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                className='bg-white rounded-2xl sm:rounded-3xl shadow-lg p-6 sm:p-8 space-y-4'>
+                <div className='flex items-center justify-between'>
+                  <h3 className="text-base sm:text-lg font-semibold text-gray-700 flex items-center gap-2">
+                    <FaShieldAlt className='text-emerald-600' />
+                    Proctoring Integrity
+                  </h3>
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-bold ${
+                      (proctoring.integrityScore ?? 100) >= 85
+                        ? "bg-emerald-100 text-emerald-700"
+                        : (proctoring.integrityScore ?? 100) >= 60
+                          ? "bg-amber-100 text-amber-700"
+                          : "bg-red-100 text-red-700"
+                    }`}>
+                    {proctoring.integrityScore ?? 100}%
+                  </span>
+                </div>
+
+                <div className='grid grid-cols-2 gap-3 text-xs'>
+                  <div className='bg-gray-50 rounded-xl p-3 border border-gray-100'>
+                    <p className='text-gray-500'>Face Out of Frame</p>
+                    <p className='text-lg font-bold text-gray-800'>{proctorCounts.FACE_MISSING}</p>
+                  </div>
+                  <div className='bg-gray-50 rounded-xl p-3 border border-gray-100'>
+                    <p className='text-gray-500'>Eyes Off Screen</p>
+                    <p className='text-lg font-bold text-gray-800'>{proctorCounts.LOOKING_AWAY}</p>
+                  </div>
+                  <div className='bg-gray-50 rounded-xl p-3 border border-gray-100'>
+                    <p className='text-gray-500'>Multiple Faces</p>
+                    <p className='text-lg font-bold text-gray-800'>{proctorCounts.MULTIPLE_FACES}</p>
+                  </div>
+                  <div className='bg-gray-50 rounded-xl p-3 border border-gray-100'>
+                    <p className='text-gray-500'>Tab Switches</p>
+                    <p className='text-lg font-bold text-gray-800'>{proctorCounts.TAB_SWITCH}</p>
+                  </div>
+                </div>
+
+                {proctoring.recordingUrl && (
+                  <a
+                    href={proctoring.recordingUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className='w-full inline-flex items-center justify-center gap-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-semibold text-xs py-2.5 px-4 rounded-xl border border-emerald-200 transition'>
+                    <FaVideo />
+                    View Recorded Session Video
+                  </a>
+                )}
+              </motion.div>
+            )}
   
   
           </div>
