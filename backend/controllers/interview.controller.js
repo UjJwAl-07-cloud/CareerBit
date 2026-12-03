@@ -3,15 +3,11 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import { askAI } from "../services/openRouter.services.js";
 import User from "../models/user.model.js";
 import Interview from "../models/interview.model.js";
-import { normalizeScore } from "../utils/interviewScoring.js";
 
 export const analyzeResume = async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ message: "Resume required" });
-    }
-    if (req.file.mimetype !== "application/pdf" || req.file.size > 5 * 1024 * 1024) {
-      return res.status(400).json({ message: "Upload a PDF resume smaller than 5 MB." });
     }
 
     // Bug fix: Use in-memory buffer (multer uses memoryStorage — no file path exists on Render)
@@ -72,11 +68,8 @@ export const generateQuestion = async (req, res) => {
     experience = experience?.trim();
     mode = mode?.trim();
 
-    if (!role || !experience || !mode || !["HR", "Technical"].includes(mode)) {
-      return res.status(400).json({ message: "A valid role, experience level and interview mode are required." });
-    }
-    if (role.length > 100 || experience.length > 100) {
-      return res.status(400).json({ message: "Role and experience must be 100 characters or fewer." });
+    if (!role || !experience || !mode) {
+      return res.status(400).json({ message: "Role, Experience and Mode are required." })
     }
 
     const user = await User.findById(req.userId)
@@ -169,49 +162,37 @@ Make questions based on the candidate’s role, experience,interviewMode, projec
 
     const questionsArray = aiResponse
       .split("\n")
-      .map(q => q.trim().replace(/^\s*(?:[-*]\s*|\d+[.)]\s*)/, ""))
+      .map(q => q.trim())
       .filter(q => q.length > 0)
       .slice(0, 5);
 
-    if (questionsArray.length !== 5) {
+    if (questionsArray.length === 0) {
       
       return res.status(500).json({
         message: "AI failed to generate questions."
       });
     }
 
-    const chargedUser = await User.findOneAndUpdate(
-      { _id: user._id, credits: { $gte: 50 } },
-      { $inc: { credits: -50 } },
-      { new: true }
-    );
-    if (!chargedUser) {
-      return res.status(400).json({ message: "Not enough credits. Minimum 50 required." });
-    }
+    user.credits -= 50;
+    await user.save();
 
-    let interview;
-    try {
-      interview = await Interview.create({
-        userId: user._id,
-        role,
-        experience,
-        mode,
-        resumeText: safeResume,
-        questions: questionsArray.map((q, index) => ({
-          question: q,
-          difficulty: ["easy", "easy", "medium", "medium", "hard"][index],
-          timeLimit: [60, 60, 90, 90, 120][index],
-        }))
-      });
-    } catch (createError) {
-      await User.updateOne({ _id: user._id }, { $inc: { credits: 50 } });
-      throw createError;
-    }
+    const interview = await Interview.create({
+      userId: user._id,
+      role,
+      experience,
+      mode,
+      resumeText: safeResume,
+      questions: questionsArray.map((q, index) => ({
+        question: q,
+        difficulty: ["easy", "easy", "medium", "medium", "hard"][index],
+        timeLimit: [60, 60, 90, 90, 120][index],
+      }))
+    })
 
-    return res.json({
+    res.json({
       interviewId: interview._id,
-      creditsLeft: chargedUser.credits,
-      userName: chargedUser.name,
+      creditsLeft: user.credits,
+      userName: user.name,
       questions: interview.questions
     });
   } catch (error) {
@@ -222,103 +203,174 @@ Make questions based on the candidate’s role, experience,interviewMode, projec
 
 export const submitAnswer = async (req, res) => {
   try {
-    const { interviewId, questionIndex, answer = "", timeTaken = 0 } = req.body || {};
-    if (!interviewId || !Number.isInteger(Number(questionIndex)) || Number(questionIndex) < 0) {
-      return res.status(400).json({ message: "A valid interview ID and question index are required." });
-    }
-    if (typeof answer !== "string" || answer.length > 12000) {
-      return res.status(400).json({ message: "Answer must be text under 12,000 characters." });
-    }
+    const { interviewId, questionIndex, answer, timeTaken } = req.body
 
-    const interview = await Interview.findOne({ _id: interviewId, userId: req.userId });
-    if (!interview) return res.status(404).json({ message: "Interview not found." });
-    if (interview.status === "completed") {
-      return res.status(409).json({ message: "This interview is already completed." });
+    const interview = await Interview.findOne({ _id: interviewId, userId: req.userId })
+    if (!interview) {
+      return res.status(404).json({ message: "Interview not found" });
     }
 
-    const index = Number(questionIndex);
-    const question = interview.questions[index];
-    if (!question) return res.status(404).json({ message: "Question not found." });
-
-    const elapsed = Number(timeTaken);
-    if (!Number.isFinite(elapsed) || elapsed < 0) {
-      return res.status(400).json({ message: "Invalid answer duration." });
+    const question = interview.questions?.[questionIndex]
+    if (!question) {
+      return res.status(400).json({ message: "Invalid question index" });
     }
 
-    if (!answer.trim()) {
+    // If no answer
+    if (!answer) {
       question.score = 0;
-      question.confidence = 0;
-      question.communication = 0;
-      question.correctness = 0;
-      question.feedback = "No answer was submitted. Try to provide a clear, relevant response.";
+      question.feedback = "You did not submit an answer.";
       question.answer = "";
+
       await interview.save();
-      return res.json({ feedback: question.feedback });
+
+      return res.json({
+        feedback: question.feedback
+      });
     }
 
-    if (elapsed > question.timeLimit + 3) {
+    // If time exceeded
+    if (timeTaken > question.timeLimit) {
       question.score = 0;
-      question.confidence = 0;
-      question.communication = 0;
-      question.correctness = 0;
-      question.feedback = "The time limit was exceeded. Practice giving a concise response.";
-      question.answer = answer.trim();
+      question.feedback = "Time limit exceeded. Answer not evaluated.";
+      question.answer = answer;
+
       await interview.save();
-      return res.json({ feedback: question.feedback });
+
+      return res.json({
+        feedback: question.feedback
+      });
     }
+
 
     const messages = [
       {
         role: "system",
-        content: `Evaluate the candidate's answer fairly as a professional interviewer.
-Score confidence, communication, and correctness separately from 0 to 10.
-finalScore must be the arithmetic mean of those three scores, rounded to one decimal.
-Feedback must be 10 to 25 words, specific and constructive.
-Return ONLY valid JSON: {"confidence":0,"communication":0,"correctness":0,"finalScore":0,"feedback":"..."}.`,
-      },
-      { role: "user", content: `Question: ${question.question}\nAnswer: ${answer.trim()}` },
+        content: `
+You are a professional human interviewer evaluating a candidate's answer in a real interview.
+
+Evaluate naturally and fairly, like a real person would.
+
+Score the answer in these areas (0 to 10):
+
+1. Confidence – Does the answer sound clear, confident, and well-presented?
+2. Communication – Is the language simple, clear, and easy to understand?
+3. Correctness – Is the answer accurate, relevant, and complete?
+
+Rules:
+- Be realistic and unbiased.
+- Do not give random high scores.
+- If the answer is weak, score low.
+- If the answer is strong and detailed, score high.
+- Consider clarity, structure, and relevance.
+
+Calculate:
+finalScore = average of confidence, communication, and correctness (rounded to nearest whole number).
+
+Feedback Rules:
+- Write natural human feedback.
+- 10 to 15 words only.
+- Sound like real interview feedback.
+- Can suggest improvement if needed.
+- Do NOT repeat the question.
+- Do NOT explain scoring.
+- Keep tone professional and honest.
+
+Return ONLY valid JSON in this format:
+
+{
+  "confidence": number,
+  "communication": number,
+  "correctness": number,
+  "finalScore": number,
+  "feedback": "short human feedback"
+}
+`
+      }
+      ,
+      {
+        role: "user",
+        content: `
+Question: ${question.question}
+Answer: ${answer}
+`
+      }
     ];
 
-    const aiResponse = await askAI(messages);
+
+    const aiResponse = await askAI(messages)
+    // Bug fix: Strip markdown code fences before parsing JSON
     const cleanedResponse = aiResponse.replace(/```json/gi, "").replace(/```/g, "").trim();
     const parsed = JSON.parse(cleanedResponse);
-    const confidence = normalizeScore(parsed.confidence);
-    const communication = normalizeScore(parsed.communication);
-    const correctness = normalizeScore(parsed.correctness);
-    const finalScore = Number(((confidence + communication + correctness) / 3).toFixed(1));
-    const feedback = typeof parsed.feedback === "string" ? parsed.feedback.trim().slice(0, 500) : "";
-    if (!feedback) throw new Error("AI returned missing feedback.");
 
-    question.answer = answer.trim();
-    question.confidence = confidence;
-    question.communication = communication;
-    question.correctness = correctness;
-    question.score = finalScore;
-    question.feedback = feedback;
+    question.answer = answer;
+    question.confidence = parsed.confidence;
+    question.communication = parsed.communication;
+    question.correctness = parsed.correctness;
+    question.score = parsed.finalScore;
+    question.feedback = parsed.feedback;
     await interview.save();
 
-    return res.status(200).json({ feedback, score: finalScore });
+
+    return res.status(200).json({feedback :parsed.feedback})
   } catch (error) {
-    console.error("submitAnswer failed:", error.message);
-    return res.status(502).json({ message: "Unable to evaluate this answer. Please retry." });
+    return res.status(500).json({message:`failed to submit answer ${error}`})
+
   }
+}
+
+
+const ALLOWED_VIOLATION_TYPES = new Set([
+  "FACE_MISSING",
+  "MULTIPLE_FACES",
+  "LOOKING_AWAY",
+  "TAB_SWITCH",
+]);
+
+const VIOLATION_PENALTIES = {
+  FACE_MISSING: 10,
+  MULTIPLE_FACES: 15,
+  LOOKING_AWAY: 5,
+  TAB_SWITCH: 10,
 };
+
+function normalizeProctoring(proctoring) {
+  if (!proctoring || !proctoring.enabled) {
+    return {
+      enabled: false,
+      integrityScore: 100,
+      recordingUrl: "",
+      violations: [],
+    };
+  }
+
+  const rawViolations = Array.isArray(proctoring.violations) ? proctoring.violations : [];
+  const violations = rawViolations
+    .filter((v) => v && ALLOWED_VIOLATION_TYPES.has(v.type))
+    .slice(0, 200)
+    .map((v) => ({
+      type: v.type,
+      questionIndex: Number.isFinite(Number(v.questionIndex)) ? Number(v.questionIndex) : 0,
+      durationSec: Number.isFinite(Number(v.durationSec)) ? Math.max(0, Number(v.durationSec)) : 0,
+      timestamp: v.timestamp ? new Date(v.timestamp) : new Date(),
+    }));
+
+  const penalty = violations.reduce((sum, v) => sum + (VIOLATION_PENALTIES[v.type] || 5), 0);
+  const integrityScore = Math.max(0, Math.min(100, 100 - penalty));
+
+  return {
+    enabled: true,
+    integrityScore,
+    recordingUrl: typeof proctoring.recordingUrl === "string" ? proctoring.recordingUrl : "",
+    violations,
+  };
+}
 
 export const finishInterview = async (req,res) => {
   try {
-    const { interviewId } = req.body || {};
-    if (!interviewId) {
-      return res.status(400).json({ message: "Interview ID is required." });
-    }
+    const { interviewId, proctoring } = req.body
     const interview = await Interview.findOne({ _id: interviewId, userId: req.userId })
-    if (!interview) {
-      return res.status(404).json({ message: "Interview not found." });
-    }
-    if (interview.status === "completed") {
-      return res.status(409).json({ message: "This interview is already completed." });
-    }
-    if (!interview.questions.length || interview.questions.some((question) => !question.feedback)) {
-      return res.status(409).json({ message: "Submit or time out every question before finishing the interview." });
+    if(!interview){
+      return res.status(404).json({message:"failed to find Interview"})
     }
 
     const totalQuestions = interview.questions.length;
@@ -353,14 +405,18 @@ export const finishInterview = async (req,res) => {
 
     interview.finalScore = finalScore;
     interview.status = "completed";
+    if (proctoring) {
+      interview.proctoring = normalizeProctoring(proctoring);
+    }
 
     await interview.save();
 
     return res.status(200).json({
-       finalScore: Number(finalScore.toFixed(1)),
+      finalScore: Number(finalScore.toFixed(1)),
       confidence: Number(avgConfidence.toFixed(1)),
       communication: Number(avgCommunication.toFixed(1)),
       correctness: Number(avgCorrectness.toFixed(1)),
+      proctoring: interview.proctoring,
       questionWiseScore: interview.questions.map((q) => ({
         question: q.question,
         score: q.score || 0,
@@ -416,10 +472,7 @@ export const getMyInterviews = async (req, res) => {
 
 export const getInterviewReport = async (req,res) => {
   try {
-    if (!/^[a-fA-F0-9]{24}$/.test(req.params.id)) {
-      return res.status(404).json({ message: "Interview not found." });
-    }
-    const interview = await Interview.findOne({ _id: req.params.id, userId: req.userId });
+    const interview = await Interview.findOne({ _id: req.params.id, userId: req.userId })
 
     if (!interview) {
       return res.status(404).json({ message: "Interview not found" });
@@ -450,15 +503,14 @@ export const getInterviewReport = async (req,res) => {
       : 0;
 
     // Bug fix: Recalculate finalScore from question data in case it was never saved
-    const finalScore = interview.finalScore || Number((
-      interview.questions.reduce((sum, q) => sum + (q.score || 0), 0) / Math.max(totalQuestions, 1)
-    ).toFixed(1));
+    const finalScore = interview.finalScore || Number(((avgConfidence + avgCommunication + avgCorrectness) / 3).toFixed(1));
 
     return res.json({
       finalScore,
       confidence: Number(avgConfidence.toFixed(1)),
       communication: Number(avgCommunication.toFixed(1)),
       correctness: Number(avgCorrectness.toFixed(1)),
+      proctoring: interview.proctoring,
       questionWiseScore: interview.questions.map(q => ({
         question: q.question,
         score: q.score || 0,
